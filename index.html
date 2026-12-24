@@ -193,7 +193,7 @@ td.num{text-align:right;font-variant-numeric:tabular-nums}
       <li><b>Enregistrer sous</b> : exporte tout le catalogue au format CSV (Excel).</li>
       <li><b>Supprimer des livres</b> : retire définitivement les livres sélectionnés de la bibliothèque.</li>
     </ul>
-    <p class="small" style="margin-top:10px">La conversion de formats (EPUB, MOBI, AZW3…) n’est pas disponible dans la version en ligne : chaque livre est conservé dans son format d’origine. Les fichiers restent stockés dans votre navigateur ; utilisez un même navigateur pour les retrouver.</p>
+    <p class="small" style="margin-top:10px">Convertir des livres : le livre sélectionné peut être converti dans votre navigateur vers EPUB, PDF, TXT ou HTML à partir de son texte ; le livre converti s’ajoute comme un nouveau livre. Récupérer des actualités : compose un livre EPUB à partir d’un flux de presse. Clic droit sur un livre : menu rapide (visualiser, éditer, convertir, envoyer, supprimer). Les fichiers restent stockés dans votre navigateur ; utilisez un même navigateur pour les retrouver.</p>
     <div class="actions"><button type="button" class="btn primary" data-close>Fermer</button></div>
   </div>
 </div>
@@ -214,6 +214,50 @@ td.num{text-align:right;font-variant-numeric:tabular-nums}
   </div>
 </div>
 
+<style>
+#ctxmenu{position:fixed;z-index:400;background:var(--panel);border:1px solid var(--border);border-radius:6px;box-shadow:0 8px 24px rgba(0,0,0,.28);padding:4px 0;min-width:224px;font-size:12.5px}
+#ctxmenu .ctx-item{padding:6px 14px;cursor:pointer;white-space:nowrap}
+#ctxmenu .ctx-item:hover{background:var(--accent-soft)}
+</style>
+<div class="modal-backdrop" id="dlgConvert">
+  <div class="dlg" style="width:min(480px,100%)">
+    <h2>Convertir des livres</h2>
+    <p class="small" id="convInfo"></p>
+    <label>Format de sortie
+      <select id="convTarget">
+        <option value="EPUB">EPUB (liseuse, téléphone, tablette)</option>
+        <option value="PDF">PDF (A4, prêt à imprimer)</option>
+        <option value="TXT">TXT (texte brut)</option>
+        <option value="HTML">HTML (page web)</option>
+      </select>
+    </label>
+    <p class="small" style="margin-top:8px">La conversion s’effectue dans votre navigateur à partir du texte du livre (titres et paragraphes). Le livre converti est ajouté comme un nouveau livre dans la bibliothèque, sans modifier l’original.</p>
+    <div class="actions">
+      <button type="button" class="btn" data-close>Annuler</button>
+      <button type="button" class="btn primary" id="convGo">Convertir</button>
+    </div>
+  </div>
+</div>
+<div class="modal-backdrop" id="dlgNews">
+  <div class="dlg" style="width:min(480px,100%)">
+    <h2>Récupérer des actualités</h2>
+    <p class="small">Choisissez une source : l’application récupère les derniers articles et compose un livre EPUB avec les titres et les résumés, comme Calibre le fait pour les revues de presse.</p>
+    <label>Source d’actualités
+      <select id="newsSource">
+        <option value="0">RFI Afrique</option>
+        <option value="1">RFI International</option>
+        <option value="2">Le Monde — À la une</option>
+        <option value="3">France 24 — Afrique</option>
+        <option value="4">BBC Afrique</option>
+      </select>
+    </label>
+    <div class="actions">
+      <button type="button" class="btn" data-close>Annuler</button>
+      <button type="button" class="btn primary" id="newsGo">Récupérer</button>
+    </div>
+  </div>
+</div>
+
 <div id="viewer" class="hidden">
   <div class="vhead">
     <span id="vtitle"></span><span class="vspacer"></span>
@@ -230,6 +274,7 @@ td.num{text-align:right;font-variant-numeric:tabular-nums}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/epubjs@0.3.93/dist/epub.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
@@ -684,12 +729,12 @@ async function runTool(id){
   switch(id){
     case 'add': $('fileInput').click(); break;
     case 'edit': if(!active){ toast('Sélectionnez d’abord un livre.'); return; } openMeta(active); break;
-    case 'convert': toast('La conversion de formats (EPUB, MOBI…) n’est pas disponible dans la version en ligne. Chaque livre s’ajoute dans son format d’origine.'); break;
+    case 'convert': openConvert(); break;
     case 'view': if(!active){ toast('Sélectionnez un livre à visualiser.'); return; } viewBook(active); break;
     case 'send': if(!active){ toast('Sélectionnez un livre à envoyer.'); return; } downloadBook(active); break;
     case 'library': state.cat = null; state.val = null; state.vl = null; state.search = ''; $('search').value = ''; render(); break;
     case 'device': toast('Aucun périphérique de lecture connecté. Utilisez « Envoyer vers le périphérique » pour enregistrer le livre sur votre appareil.'); break;
-    case 'news': toast('La récupération d’actualités n’est pas disponible dans cette version.'); break;
+    case 'news': openNews(); break;
     case 'saveas': exportCSV(); break;
     case 'get': openModal('dlgGet'); break;
     case 'share': shareLink(); break;
@@ -698,6 +743,368 @@ async function runTool(id){
     case 'prefs': $('prefTheme').value = prefs.theme; openModal('dlgPrefs'); break;
   }
 }
+
+
+/* ---------- Conversion de livres et actualités (comportement Calibre) ---------- */
+function abToB64(buf){
+  const bytes = new Uint8Array(buf); let binary = ''; const chunk = 0x8000;
+  for(let i=0;i<bytes.length;i+=chunk){ binary += String.fromCharCode.apply(null, bytes.subarray(i, i+chunk)); }
+  return btoa(binary);
+}
+const normText = s => String(s||'').replace(/\u00a0/g,' ').replace(/[ \t]+/g,' ').replace(/\s*\n\s*/g,' ').trim();
+
+function collectBlocksFromDom(root, out){
+  const walk = (node) => {
+    for(const el of Array.from(node.children || [])){
+      const tag = (el.tagName||'').toLowerCase().replace(/^.*:/,'');
+      if(['script','style','nav','svg','noscript','head','title'].includes(tag)) continue;
+      if(['h1','h2','h3','h4','h5','h6'].includes(tag)){
+        const t = normText(el.textContent); if(t) out.push({t: tag, text: t});
+        continue;
+      }
+      if(['p','li','blockquote','pre','figcaption','dt','dd'].includes(tag)){
+        const t = normText(el.textContent);
+        if(t) out.push({t:'p', text: t});
+        continue;
+      }
+      walk(el);
+    }
+  };
+  walk(root);
+}
+
+function extractTxtBlocks(text){
+  const blocks = [];
+  const chunks = String(text||'').replace(/\r\n?/g,'\n').split(/\n\s*\n+/);
+  for(const ch of chunks){
+    const lines = ch.split('\n').map(x => x.trim()).filter(Boolean);
+    if(!lines.length) continue;
+    if(lines.length === 1 && lines[0].length < 90 && /^(chapitre|chapter|partie|titre|livre|глава|часть|section)\b/i.test(lines[0])){ blocks.push({t:'h2', text: normText(lines[0])}); continue; }
+    blocks.push({t:'p', text: normText(lines.join(' '))});
+  }
+  return blocks;
+}
+
+async function extractEpubBlocks(ab){
+  const zip = await JSZip.loadAsync(ab);
+  const cf = zip.file('META-INF/container.xml'); if(!cf) throw new Error('EPUB illisible.');
+  const cdoc = new DOMParser().parseFromString(await cf.async('string'), 'application/xml');
+  const rf = localAll(cdoc,'rootfile')[0]; const opfPath = rf && rf.getAttribute('full-path'); if(!opfPath || !zip.file(opfPath)) throw new Error('EPUB illisible.');
+  const dir = opfPath.includes('/') ? opfPath.slice(0, opfPath.lastIndexOf('/')+1) : '';
+  const opf = new DOMParser().parseFromString(await zip.file(opfPath).async('string'), 'application/xml');
+  const man = {};
+  localAll(opf,'item').forEach(i => { man[i.getAttribute('id')] = i.getAttribute('href'); });
+  const spine = localAll(opf,'itemref').map(x => x.getAttribute('idref'));
+  const blocks = [];
+  for(const id of spine){
+    let href = man[id]; if(!href) continue; href = decodeURIComponent(href);
+    let zf = zip.file(dir + href);
+    if(!zf){ const base = href.split('/').pop(); const k = Object.keys(zip.files).find(n => n.split('/').pop() === base); if(k) zf = zip.file(k); }
+    if(!zf) continue;
+    const html = await zf.async('string');
+    let d = new DOMParser().parseFromString(html, 'application/xhtml+xml');
+    let body = d.getElementsByTagName('body')[0];
+    if(!body){ d = new DOMParser().parseFromString(html, 'text/html'); body = d.body || d.documentElement; }
+    if(body) collectBlocksFromDom(body, blocks);
+  }
+  return blocks;
+}
+
+async function extractDocxBlocks(ab){
+  const zip = await JSZip.loadAsync(ab);
+  const f = zip.file('word/document.xml'); if(!f) throw new Error('Document Word illisible.');
+  const doc = new DOMParser().parseFromString(await f.async('string'), 'application/xml');
+  const blocks = [];
+  for(const p of localAll(doc, 'p')){
+    let txt = '';
+    const grab = (node) => { for(const ch of Array.from(node.children||[])){ const ln = (ch.localName||'').toLowerCase(); if(ln === 't') txt += ch.textContent; else if(ln === 'tab') txt += ' '; else if(ln === 'br' || ln === 'cr') txt += '\n'; else if(ln !== 'p') grab(ch); } };
+    grab(p);
+    const t = normText(txt); if(!t) continue;
+    let type = 'p';
+    const st = localAll(p, 'pStyle')[0];
+    if(st){
+      const v = (st.getAttribute('w:val') || st.getAttribute('val') || '').toLowerCase();
+      const m = v.match(/(heading|titre|заголовок|title)\s*([1-9])/);
+      if(m) type = 'h' + Math.min(3, Number(m[2])); else if(/^(title|titre)$/.test(v)) type = 'h1';
+    }
+    blocks.push({t: type, text: t});
+  }
+  return blocks;
+}
+
+async function extractPdfBlocks(ab){
+  const doc = await pdfjsLib.getDocument({data: ab}).promise;
+  const blocks = [];
+  for(let p=1; p<=doc.numPages; p++){
+    const page = await doc.getPage(p);
+    const tc = await page.getTextContent();
+    const items = (tc.items||[]).filter(it => it.str && it.str.trim());
+    const lines = [];
+    for(const it of items){
+      const y = it.transform[5], x = it.transform[4];
+      let ln = null;
+      for(let i=lines.length-1; i>=0 && i>=lines.length-4; i--){ if(Math.abs(lines[i].y - y) < 2.5){ ln = lines[i]; break; } }
+      if(!ln){ ln = {y: y, parts: []}; lines.push(ln); }
+      ln.parts.push({x: x, str: it.str, w: it.width || 0});
+    }
+    lines.sort((a,b)=> b.y - a.y);
+    const lineObjs = [];
+    for(const ln of lines){
+      ln.parts.sort((a,b)=> a.x - b.x);
+      let txt = '';
+      for(let i=0;i<ln.parts.length;i++){
+        const pt = ln.parts[i];
+        if(i === 0){ txt = pt.str; }
+        else { const prev = ln.parts[i-1]; const gap = pt.x - (prev.x + prev.w); txt += (gap > 1.5 && !/\s$/.test(txt) && !/^\s/.test(pt.str)) ? ' ' + pt.str : pt.str; }
+      }
+      const t = normText(txt); if(t) lineObjs.push({y: ln.y, text: t});
+    }
+    if(!lineObjs.length) continue;
+    const diffs = []; for(let i=1;i<lineObjs.length;i++){ const d = lineObjs[i-1].y - lineObjs[i].y; if(d > 1) diffs.push(d); }
+    diffs.sort((a,b)=>a-b); const lh = diffs.length ? diffs[Math.floor(diffs.length/2)] : 12;
+    const maxLen = Math.max.apply(null, lineObjs.map(l => l.text.length));
+    let para = '';
+    const flush = () => { if(para.trim()) blocks.push({t:'p', text: para.trim()}); para = ''; };
+    for(let i=0;i<lineObjs.length;i++){
+      const cur = lineObjs[i];
+      if(/^\d{1,4}$/.test(cur.text)){ flush(); continue; }
+      if(i === 0){ flush(); para = cur.text; continue; }
+      const prev = lineObjs[i-1];
+      const gap = prev.y - cur.y;
+      const prevShort = prev.text.length < maxLen * 0.62;
+      const endsSentence = /[.!?:;»"”)]$/.test(prev.text);
+      if(gap > lh * 1.45 || gap < 0 || (prevShort && endsSentence)){ flush(); para = cur.text; continue; }
+      if(/-$/.test(para) && /^[a-zàâäéèêëîïôöùûüç]/.test(cur.text)){ para = para.slice(0,-1) + cur.text; }
+      else { para = para + ' ' + cur.text; }
+    }
+    flush();
+  }
+  try{ doc.destroy(); }catch(e){}
+  return blocks;
+}
+
+async function extractBlocks(b){
+  const fmt = (b.format||'').toUpperCase();
+  if(fmt === 'TXT') return extractTxtBlocks(await b.fileBlob.text());
+  if(fmt === 'HTML' || fmt === 'HTM'){ const d = new DOMParser().parseFromString(await b.fileBlob.text(), 'text/html'); const out = []; collectBlocksFromDom(d.body || d.documentElement, out); return out; }
+  if(fmt === 'EPUB') return extractEpubBlocks(await b.fileBlob.arrayBuffer());
+  if(fmt === 'DOCX') return extractDocxBlocks(await b.fileBlob.arrayBuffer());
+  if(fmt === 'PDF') return extractPdfBlocks(await b.fileBlob.arrayBuffer());
+  throw new Error('format source non pris en charge (' + fmt + ')');
+}
+
+function blocksToTxt(blocks){ return blocks.map(b => b.text).join('\n\n') + '\n'; }
+function blocksToHtml(title, author, blocks){
+  const body = blocks.map(b => { const tag = /^h[1-6]$/.test(b.t) ? (b.t === 'h1' ? 'h2' : b.t) : 'p'; return '<' + tag + '>' + esc(b.text) + '</' + tag + '>'; }).join('\n');
+  return '<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><title>' + esc(title||'') + '</title><meta name="author" content="' + esc((author||[]).join(', ')) + '"></head><body>\n' + body + '\n</body></html>';
+}
+
+async function blocksToEpub(title, author, blocks, lang){
+  title = title || 'Sans titre'; lang = lang || 'fr';
+  const chapters = []; let cur = null;
+  const newChap = (t) => { cur = { title: t || ('Chapitre ' + (chapters.length+1)), blocks: [] }; chapters.push(cur); };
+  for(const b of blocks){
+    if(/^h[12]$/.test(b.t) && (cur === null || cur.blocks.length)){ newChap(b.text); cur.blocks.push({t:'h2', text:b.text}); continue; }
+    if(cur === null) newChap((blocks.find(x=>/^h[12]$/.test(x.t))||{}).text || 'Texte intégral');
+    cur.blocks.push(b);
+  }
+  if(!chapters.length) newChap('Texte intégral');
+  const finalChaps = [];
+  for(const c of chapters){
+    let part = [], chars = 0, n = 1;
+    const total = c.blocks.reduce((s,b)=>s+b.text.length,0);
+    for(const b of c.blocks){
+      part.push(b); chars += b.text.length;
+      if(chars > 60000 && total > 90000){ finalChaps.push({title: c.title + (n>1 ? ' (suite ' + n + ')' : ''), blocks: part}); part = []; chars = 0; n++; }
+    }
+    if(part.length) finalChaps.push({title: c.title + (n>1 ? ' (suite ' + n + ')' : ''), blocks: part});
+  }
+  const chaps = finalChaps.length ? finalChaps : [{title:'Texte intégral', blocks: blocks}];
+  const uidv = 'urn:uuid:' + uid();
+  const zip = new JSZip();
+  zip.file('mimetype', 'application/epub+zip', {compression:'STORE'});
+  zip.file('META-INF/container.xml', '<?xml version="1.0" encoding="UTF-8"?>\n<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>');
+  zip.file('OEBPS/style.css', "body{font-family:Georgia,'Times New Roman',serif;line-height:1.55;margin:5%;color:#1a1a1a}h1,h2,h3{line-height:1.25;margin:1.2em 0 .6em}h2{font-size:1.35em}p{margin:0 0 .85em;text-align:justify}");
+  let manifest = '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/><item id="css" href="style.css" media-type="text/css"/>';
+  let spine = ''; let nav = '';
+  const today = new Date().toISOString().slice(0,10);
+  for(let i=0;i<chaps.length;i++){
+    const id = 'ch' + (i+1);
+    const bodyHtml = chaps[i].blocks.map(b => { const tag = /^h[1-6]$/.test(b.t) ? (b.t === 'h1' ? 'h2' : b.t) : 'p'; return '<' + tag + '>' + esc(b.text) + '</' + tag + '>'; }).join('\n');
+    const xhtml = '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE html>\n<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="' + lang + '">\n<head><meta charset="utf-8"/><title>' + esc(chaps[i].title) + '</title><link rel="stylesheet" type="text/css" href="style.css"/></head>\n<body>\n' + bodyHtml + '\n</body>\n</html>';
+    zip.file('OEBPS/' + id + '.xhtml', xhtml);
+    manifest += '<item id="' + id + '" href="' + id + '.xhtml" media-type="application/xhtml+xml"/>';
+    spine += '<itemref idref="' + id + '"/>';
+    nav += '<navPoint id="np' + (i+1) + '" playOrder="' + (i+1) + '"><navLabel><text>' + esc(chaps[i].title) + '</text></navLabel><content src="' + id + '.xhtml"/></navPoint>';
+  }
+  const creator = (author && author.length) ? '<dc:creator opf:role="aut">' + esc(author.join(', ')) + '</dc:creator>' : '';
+  const opf = '<?xml version="1.0" encoding="UTF-8"?>\n<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="bookid" version="2.0">\n<metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">\n<dc:title>' + esc(title) + '</dc:title>\n' + creator + '\n<dc:language>' + lang + '</dc:language>\n<dc:identifier id="bookid">' + esc(uidv) + '</dc:identifier>\n<dc:date>' + today + '</dc:date>\n</metadata>\n<manifest>' + manifest + '</manifest>\n<spine toc="ncx">' + spine + '</spine>\n</package>';
+  zip.file('OEBPS/content.opf', opf);
+  const ncx = '<?xml version="1.0" encoding="UTF-8"?>\n<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">\n<head><meta name="dtb:uid" content="' + esc(uidv) + '"/><meta name="dtb:depth" content="1"/><meta name="dtb:totalPageCount" content="0"/><meta name="dtb:maxPageNumber" content="0"/></head>\n<docTitle><text>' + esc(title) + '</text></docTitle>\n<navMap>' + nav + '</navMap>\n</ncx>';
+  zip.file('OEBPS/toc.ncx', ncx);
+  return await zip.generateAsync({type:'blob', mimeType:'application/epub+zip', compression:'DEFLATE'});
+}
+
+let pdfFontCache = null;
+async function loadPdfFonts(){
+  if(pdfFontCache !== null) return pdfFontCache;
+  try{
+    const urls = ['https://cdn.jsdelivr.net/npm/dejavu-fonts-ttf@2.37.3/ttf/DejaVuSans.ttf','https://cdn.jsdelivr.net/npm/dejavu-fonts-ttf@2.37.3/ttf/DejaVuSans-Bold.ttf'];
+    const bufs = await Promise.all(urls.map(u => fetch(u).then(r => { if(!r.ok) throw new Error('police'); return r.arrayBuffer(); })));
+    pdfFontCache = { reg: abToB64(bufs[0]), bold: abToB64(bufs[1]) };
+  }catch(e){ console.warn('fonts', e); pdfFontCache = false; }
+  return pdfFontCache;
+}
+async function blocksToPdf(title, author, blocks){
+  if(!window.jspdf || !window.jspdf.jsPDF) throw new Error('module PDF non chargé');
+  const jsPDF = window.jspdf.jsPDF;
+  const doc = new jsPDF({unit:'pt', format:'a4'});
+  const fonts = await loadPdfFonts();
+  let F = 'helvetica';
+  if(fonts){ try{ doc.addFileToVFS('DejaVuSans.ttf', fonts.reg); doc.addFont('DejaVuSans.ttf', 'DejaVu', 'normal'); doc.addFileToVFS('DejaVuSans-Bold.ttf', fonts.bold); doc.addFont('DejaVuSans-Bold.ttf', 'DejaVu', 'bold'); F = 'DejaVu'; }catch(e){ console.warn(e); F = 'helvetica'; } }
+  const W = doc.internal.pageSize.getWidth(); const H = doc.internal.pageSize.getHeight();
+  const M = 56; const width = W - M * 2; const bottom = H - 64;
+  const setFont = (bold, size) => { doc.setFont(F, bold ? 'bold' : 'normal'); doc.setFontSize(size); };
+  setFont(true, 24); doc.setTextColor(30,30,30);
+  const tl = doc.splitTextToSize(String(title||'Sans titre'), width);
+  let ty = 220;
+  for(const l of tl){ doc.text(l, W/2, ty, {align:'center'}); ty += 32; }
+  ty += 14; setFont(false, 14); doc.setTextColor(90,90,90);
+  if(author && author.length){ const al = doc.splitTextToSize(author.join(', '), width); for(const l of al){ doc.text(l, W/2, ty, {align:'center'}); ty += 20; } }
+  doc.setTextColor(0,0,0); doc.addPage();
+  let y = M + 10;
+  const bodySize = 11, lh = 16.6;
+  for(const b of blocks){
+    const isH = /^h[1-6]$/.test(b.t);
+    const size = isH ? (b.t === 'h1' ? 18 : b.t === 'h2' ? 15 : 13) : bodySize;
+    const lineH = isH ? size * 1.45 : lh;
+    setFont(isH, size); doc.setTextColor(isH ? 20 : 25, isH ? 20 : 25, isH ? 20 : 25);
+    if(isH){ if(y + lineH * 2 > bottom){ doc.addPage(); y = M + 10; } else { y += 8; } }
+    const lines = doc.splitTextToSize(b.text, width);
+    for(const line of lines){
+      if(y > bottom){ doc.addPage(); y = M + 10; }
+      doc.text(line, M, y); y += lineH;
+    }
+    y += isH ? 6 : 5;
+  }
+  const total = doc.getNumberOfPages();
+  setFont(false, 9); doc.setTextColor(120,120,120);
+  for(let p=2; p<=total; p++){ doc.setPage(p); doc.text(String(p), W/2, H - 34, {align:'center'}); }
+  doc.setPage(1);
+  return doc.output('blob');
+}
+
+let convIds = [];
+function openConvert(){
+  convIds = state.selected.size ? [...state.selected] : (state.activeId ? [state.activeId] : []);
+  if(!convIds.length){ toast('Sélectionnez d’abord un ou plusieurs livres à convertir.'); return; }
+  const fmtList = [...new Set(convIds.map(id => { const b = state.books.find(x => x.id === id); return b ? (b.format||'?') : ''; }))];
+  $('convInfo').textContent = convIds.length + ' livre(s) sélectionné(s) — format source : ' + fmtList.join(', ') + '.';
+  openModal('dlgConvert');
+}
+async function runConvert(){
+  const target = $('convTarget').value;
+  const ids = convIds.slice();
+  closeModal('dlgConvert');
+  let done = 0;
+  for(const id of ids){
+    const b = state.books.find(x => x.id === id); if(!b) continue;
+    if((b.format||'').toUpperCase() === target){ toast('« ' + (b.title||'') + ' » est déjà au format ' + target + '.'); continue; }
+    setStatus('Conversion en cours : ' + (b.title||'') + ' → ' + target + '…');
+    try{
+      const blocks = await extractBlocks(b);
+      if(!blocks.length) throw new Error('aucun texte exploitable');
+      let blob;
+      if(target === 'TXT'){ blob = new Blob([blocksToTxt(blocks)], {type:'text/plain;charset=utf-8'}); }
+      else if(target === 'HTML'){ blob = new Blob([blocksToHtml(b.title, b.authors, blocks)], {type:'text/html;charset=utf-8'}); }
+      else if(target === 'EPUB'){ blob = await blocksToEpub(b.title, b.authors, blocks, 'fr'); }
+      else if(target === 'PDF'){ blob = await blocksToPdf(b.title, b.authors, blocks); }
+      else throw new Error('format cible inconnu');
+      const ext = target.toLowerCase();
+      const safe = String(b.title||'livre').replace(/[\\/:*?"<>|]+/g,' ').trim().slice(0,80) || 'livre';
+      const nb = Object.assign({}, b, {
+        id: uid(), format: target, fileName: safe + '.' + ext, size: blob.size, addedDate: new Date().toISOString(), fileBlob: blob,
+        comments: (b.comments||'') + (b.comments ? '\n\n' : '') + 'Converti depuis ' + (b.format||'') + ' le ' + new Date().toLocaleDateString('fr-FR') + '.'
+      });
+      if(!nb.cover) nb.cover = generateCover(nb.title, nb.authors);
+      await DB.put(nb); state.books.push(nb);
+      state.activeId = nb.id; state.selected = new Set([nb.id]);
+      done++; render();
+    }catch(e){ console.warn('convert', e); toast('Conversion impossible pour « ' + (b.title||'') + ' » : ' + (e && e.message ? e.message : 'erreur')); }
+  }
+  render();
+  if(done) toast(done + ' livre(s) converti(s) en ' + target + ' et ajouté(s) à la bibliothèque.');
+}
+
+const NEWS_SOURCES = [
+  {name:'RFI Afrique', url:'https://www.rfi.fr/fr/afrique/rss'},
+  {name:'RFI International', url:'https://www.rfi.fr/fr/rss'},
+  {name:'Le Monde — À la une', url:'https://www.lemonde.fr/rss/une.xml'},
+  {name:'France 24 — Afrique', url:'https://www.france24.com/fr/afrique/rss'},
+  {name:'BBC Afrique', url:'https://feeds.bbci.co.uk/afrique/rss.xml'}
+];
+function openNews(){ openModal('dlgNews'); }
+function stripHtml(html){ try{ const d = new DOMParser().parseFromString(String(html||''), 'text/html'); return (d.body.textContent || '').replace(/\u00a0/g,' ').replace(/[ \t]+/g,' ').replace(/\n\s*\n+/g,'\n').trim(); }catch(e){ return String(html||''); } }
+async function fetchNews(){
+  const idx = Number($('newsSource').value) || 0; const src = NEWS_SOURCES[idx];
+  closeModal('dlgNews'); setStatus('Récupération des actualités : ' + src.name + '…');
+  try{
+    const api = 'https://api.rss2json.com/v1/api.json?count=12&rss_url=' + encodeURIComponent(src.url);
+    const res = await fetch(api); if(!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    if(data.status !== 'ok' || !Array.isArray(data.items) || !data.items.length) throw new Error('flux vide ou indisponible');
+    const blocks = [];
+    for(const it of data.items){
+      if(it.title) blocks.push({t:'h2', text: normText(it.title)});
+      let desc = stripHtml(it.description || it.content || '');
+      if(desc){ desc = desc.slice(0, 1400); for(const para of desc.split(/\n+/).map(x=>x.trim()).filter(Boolean)) blocks.push({t:'p', text: normText(para)}); }
+      const when = it.pubDate ? new Date(String(it.pubDate).replace(' ', 'T')).toLocaleString('fr-FR', {dateStyle:'medium', timeStyle:'short'}) : '';
+      blocks.push({t:'p', text: 'Source : ' + src.name + (when ? ' — ' + when : '') + (it.link ? ' — ' + it.link : '')});
+    }
+    const dt = new Date();
+    const title = 'Actualités — ' + src.name + ' — ' + dt.toLocaleDateString('fr-FR');
+    setStatus('Composition du livre d’actualités…');
+    const blob = await blocksToEpub(title, [src.name], blocks, 'fr');
+    const nb = { id: uid(), title: title, authors: [src.name], format:'EPUB', fileName: title.replace(/[\\/:*?"<>|]+/g,' ').trim().replace(/\s+/g,'_') + '.epub', size: blob.size, addedDate: dt.toISOString(), pubdate: dt.toISOString().slice(0,10), rating: 0, tags: ['Actualités'], series: '', publisher: src.name, languages: ['Français'], identifiers: {}, comments: 'Revue de presse constituée à partir du flux RSS de ' + src.name + '.', cover: '', fileBlob: blob };
+    nb.cover = generateCover(nb.title, nb.authors);
+    await DB.put(nb); state.books.push(nb); state.activeId = nb.id; state.selected = new Set([nb.id]); render();
+    toast('Actualités récupérées : « ' + title + ' » ajouté à la bibliothèque (EPUB).');
+  }catch(e){ console.warn('news', e); render(); toast('Impossible de récupérer ce flux d’actualités pour le moment. Réessayez avec une autre source.'); }
+}
+
+/* ---------- Menu contextuel (clic droit) ---------- */
+let ctxEl = null;
+function hideCtx(){ if(ctxEl){ ctxEl.remove(); ctxEl = null; } }
+function showCtx(x, y){
+  hideCtx();
+  const menu = document.createElement('div'); menu.id = 'ctxmenu';
+  const items = [['Visualiser','view'],['Éditer les métadonnées','edit'],['Convertir des livres','convert'],['Envoyer vers le périphérique','send'],['Supprimer des livres','delete']];
+  menu.innerHTML = items.map(it => '<div class="ctx-item" data-tool="' + it[1] + '">' + it[0] + '</div>').join('');
+  document.body.appendChild(menu); ctxEl = menu;
+  const r = menu.getBoundingClientRect();
+  menu.style.left = Math.min(x, window.innerWidth - r.width - 6) + 'px';
+  menu.style.top = Math.min(y, window.innerHeight - r.height - 6) + 'px';
+  menu.addEventListener('click', e => { const it = e.target.closest('.ctx-item'); if(it){ hideCtx(); runTool(it.dataset.tool); } });
+}
+document.addEventListener('click', hideCtx);
+window.addEventListener('scroll', hideCtx, true);
+document.addEventListener('contextmenu', e => {
+  const tr = e.target.closest && e.target.closest('#booktable tbody tr[data-id]');
+  if(!tr) return;
+  e.preventDefault();
+  const id = tr.dataset.id;
+  if(!state.selected.has(id)) state.selected = new Set([id]);
+  state.activeId = id; render();
+  showCtx(e.clientX, e.clientY);
+});
+document.addEventListener('keydown', e => { if(e.key === 'Escape') hideCtx(); });
+
+document.querySelectorAll('#dlgConvert, #dlgNews').forEach(m => {
+  m.addEventListener('click', e => { if(e.target === m) m.classList.remove('open'); });
+  m.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => m.classList.remove('open')));
+});
+if($('convGo')) $('convGo').addEventListener('click', runConvert);
+if($('newsGo')) $('newsGo').addEventListener('click', fetchNews);
 
 /* ---------- Initialisation ---------- */
 function bindEvents(){
