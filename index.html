@@ -161,6 +161,7 @@ td.num{text-align:right;font-variant-numeric:tabular-nums}
       </div>
     </div>
     <div class="actions">
+      <button type="button" class="btn" id="mdFetch" title="Chercher titre, auteur, éditeur, ISBN, résumé et couverture sur Google Books">🔎 Rechercher en ligne</button>
       <button type="button" class="btn" data-close>Annuler</button>
       <button type="button" class="btn primary" id="mdSave">Enregistrer</button>
     </div>
@@ -231,6 +232,8 @@ td.num{text-align:right;font-variant-numeric:tabular-nums}
         <option value="HTML">HTML (page web)</option>
       </select>
     </label>
+    <label style="display:flex;gap:8px;align-items:center;margin-top:10px;font-weight:normal"><input type="checkbox" id="convOptToc" checked style="width:auto"> Ajouter une table des matières (EPUB)</label>
+    <label style="display:flex;gap:8px;align-items:center;margin-top:4px;font-weight:normal"><input type="checkbox" id="convOptClean" checked style="width:auto"> Supprimer les en-têtes et pieds de page répétés (utile pour les PDF)</label>
     <p class="small" style="margin-top:8px">La conversion s’effectue dans votre navigateur à partir du texte du livre (titres et paragraphes). Le livre converti est ajouté comme un nouveau livre dans la bibliothèque, sans modifier l’original.</p>
     <div class="actions">
       <button type="button" class="btn" data-close>Annuler</button>
@@ -331,6 +334,7 @@ const TOOLS = [
   {id:'news', label:'Récupérer des actualités', icon:'📰', g:['#e57373','#b71c1c']},
   {id:'saveas', label:'Enregistrer sous', icon:'💾', g:['#81c784','#2e7d32']},
   {id:'get', label:'Obtenir des livres', icon:'⬇️', g:['#ffd54f','#f57f17']},
+  {id:'dup', label:'Détecter les doublons', icon:'🧹', g:['#b0bec5','#455a64']},
   {id:'share', label:'Connecter/partager', icon:'🔗', g:['#4dd0e1','#00838f']},
   {id:'delete', label:'Supprimer des livres', icon:'🗑️', g:['#e53935','#8e0000']},
   {sep:true},
@@ -785,7 +789,7 @@ async function shareLink(){
   catch(e){ prompt('Copiez ce lien :', url); }
 }
 async function runTool(id){
-  if(typeof server !== 'undefined' && server && server.mode === 'reader' && ['add','edit','convert','send','delete','saveas','news','device'].includes(id)){ toast('Mode lecture seule : cette action est réservée à la gestion de la bibliothèque.'); return; }
+  if(typeof server !== 'undefined' && server && server.mode === 'reader' && ['add','edit','convert','send','delete','saveas','news','device','dup'].includes(id)){ toast('Mode lecture seule : cette action est réservée à la gestion de la bibliothèque.'); return; }
   const active = state.books.find(b => b.id === state.activeId);
   switch(id){
     case 'add': $('fileInput').click(); break;
@@ -798,6 +802,7 @@ async function runTool(id){
     case 'news': openNews(); break;
     case 'saveas': exportCSV(); break;
     case 'get': openModal('dlgGet'); break;
+    case 'dup': findDuplicates(); break;
     case 'share': shareLink(); break;
     case 'delete': deleteSelection(); break;
     case 'help': openModal('dlgHelp'); break;
@@ -960,7 +965,7 @@ function blocksToHtml(title, author, blocks){
   return '<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><title>' + esc(title||'') + '</title><meta name="author" content="' + esc((author||[]).join(', ')) + '"></head><body>\n' + body + '\n</body></html>';
 }
 
-async function blocksToEpub(title, author, blocks, lang){
+async function blocksToEpub(title, author, blocks, lang, opts){
   title = title || 'Sans titre'; lang = lang || 'fr';
   const chapters = []; let cur = null;
   const newChap = (t) => { cur = { title: t || ('Chapitre ' + (chapters.length+1)), blocks: [] }; chapters.push(cur); };
@@ -980,13 +985,15 @@ async function blocksToEpub(title, author, blocks, lang){
     }
     if(part.length) finalChaps.push({title: c.title + (n>1 ? ' (suite ' + n + ')' : ''), blocks: part});
   }
-  const chaps = finalChaps.length ? finalChaps : [{title:'Texte intégral', blocks: blocks}];
+  let chaps = finalChaps.length ? finalChaps : [{title:'Texte intégral', blocks: blocks}];
+  const wantToc = !(opts && opts.toc === false);
+  if(!wantToc) chaps = [{title:'Texte intégral', blocks: blocks}];
   const uidv = 'urn:uuid:' + uid();
   const zip = new JSZip();
   zip.file('mimetype', 'application/epub+zip', {compression:'STORE'});
   zip.file('META-INF/container.xml', '<?xml version="1.0" encoding="UTF-8"?>\n<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>');
   zip.file('OEBPS/style.css', "body{font-family:Georgia,'Times New Roman',serif;line-height:1.55;margin:5%;color:#1a1a1a}h1,h2,h3{line-height:1.25;margin:1.2em 0 .6em}h2{font-size:1.35em}p{margin:0 0 .85em;text-align:justify}");
-  let manifest = '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/><item id="css" href="style.css" media-type="text/css"/>';
+  let manifest = (wantToc ? '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>' : '') + '<item id="css" href="style.css" media-type="text/css"/>';
   let spine = ''; let nav = '';
   const today = new Date().toISOString().slice(0,10);
   for(let i=0;i<chaps.length;i++){
@@ -999,10 +1006,10 @@ async function blocksToEpub(title, author, blocks, lang){
     nav += '<navPoint id="np' + (i+1) + '" playOrder="' + (i+1) + '"><navLabel><text>' + esc(chaps[i].title) + '</text></navLabel><content src="' + id + '.xhtml"/></navPoint>';
   }
   const creator = (author && author.length) ? '<dc:creator opf:role="aut">' + esc(author.join(', ')) + '</dc:creator>' : '';
-  const opf = '<?xml version="1.0" encoding="UTF-8"?>\n<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="bookid" version="2.0">\n<metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">\n<dc:title>' + esc(title) + '</dc:title>\n' + creator + '\n<dc:language>' + lang + '</dc:language>\n<dc:identifier id="bookid">' + esc(uidv) + '</dc:identifier>\n<dc:date>' + today + '</dc:date>\n</metadata>\n<manifest>' + manifest + '</manifest>\n<spine toc="ncx">' + spine + '</spine>\n</package>';
+  const opf = '<?xml version="1.0" encoding="UTF-8"?>\n<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="bookid" version="2.0">\n<metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">\n<dc:title>' + esc(title) + '</dc:title>\n' + creator + '\n<dc:language>' + lang + '</dc:language>\n<dc:identifier id="bookid">' + esc(uidv) + '</dc:identifier>\n<dc:date>' + today + '</dc:date>\n</metadata>\n<manifest>' + manifest + '</manifest>\n' + (wantToc ? '<spine toc="ncx">' : '<spine>') + spine + '</spine>\n</package>';
   zip.file('OEBPS/content.opf', opf);
   const ncx = '<?xml version="1.0" encoding="UTF-8"?>\n<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">\n<head><meta name="dtb:uid" content="' + esc(uidv) + '"/><meta name="dtb:depth" content="1"/><meta name="dtb:totalPageCount" content="0"/><meta name="dtb:maxPageNumber" content="0"/></head>\n<docTitle><text>' + esc(title) + '</text></docTitle>\n<navMap>' + nav + '</navMap>\n</ncx>';
-  zip.file('OEBPS/toc.ncx', ncx);
+  if(wantToc) zip.file('OEBPS/toc.ncx', ncx);
   return await zip.generateAsync({type:'blob', mimeType:'application/epub+zip', compression:'DEFLATE'});
 }
 
@@ -1055,6 +1062,61 @@ async function blocksToPdf(title, author, blocks){
   return doc.output('blob');
 }
 
+function cleanRepeatedBlocks(blocks){
+  if(!blocks || blocks.length < 20) return blocks;
+  const counts = new Map();
+  for(const b of blocks){ const k = String(b.text || '').trim(); if(k && k.length <= 80) counts.set(k, (counts.get(k) || 0) + 1); }
+  const thr = Math.max(4, Math.round(blocks.length / 40));
+  return blocks.filter(b => { const k = String(b.text || '').trim(); if(!k || k.length > 80) return true; return (counts.get(k) || 0) < thr; });
+}
+async function lookupOnlineMeta(){
+  const title = $('mdTitle').value.trim(), authors = $('mdAuthors').value.trim();
+  const isbn = $('mdIsbn').value.trim().replace(/[^0-9Xx]/g, '');
+  let q = '';
+  if(isbn && isbn.length >= 10) q = 'isbn:' + isbn;
+  else if(title) q = 'intitle:' + title + (authors ? ' inauthor:' + authors.split(',')[0].trim() : '');
+  else { toast('Indiquez d’abord un titre, un auteur ou un ISBN à rechercher.'); return; }
+  setStatus('Recherche en ligne des métadonnées…');
+  try{
+    const r = await fetch('https://www.googleapis.com/books/v1/volumes?maxResults=1&q=' + encodeURIComponent(q));
+    if(!r.ok) throw new Error('service indisponible (HTTP ' + r.status + ')');
+    const j = await r.json();
+    const it = j && j.items && j.items[0];
+    if(!it || !it.volumeInfo) throw new Error('aucun résultat pour cette recherche');
+    const v = it.volumeInfo;
+    if(v.title) $('mdTitle').value = v.title;
+    if(v.authors && v.authors.length) $('mdAuthors').value = v.authors.join(', ');
+    if(v.publisher) $('mdPublisher').value = v.publisher;
+    if(v.publishedDate) $('mdDate').value = v.publishedDate;
+    if(v.language){ const map = { fr:'Français', en:'Anglais', ru:'Russe', es:'Espagnol', de:'Allemand', ar:'Arabe', pt:'Portugais', it:'Italien' }; $('mdLangs').value = map[v.language] || v.language; }
+    if(v.categories && v.categories.length) $('mdTags').value = v.categories.join(', ');
+    if(v.description) $('mdComments').value = String(v.description).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 2000);
+    const ids = v.industryIdentifiers || []; const isbnObj = ids.find(x => /ISBN/.test(x.type)) || ids[0];
+    if(isbnObj && isbnObj.identifier && !$('mdIsbn').value.trim()) $('mdIsbn').value = isbnObj.identifier;
+    if(v.imageLinks && v.imageLinks.thumbnail){
+      const cu = String(v.imageLinks.thumbnail).replace(/^http:/, 'https:');
+      try{
+        const cr = await fetch(cu); if(!cr.ok) throw new Error('image');
+        const cb = await cr.blob();
+        pendingCover = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => rej(fr.error); fr.readAsDataURL(cb); });
+      }catch(e2){ pendingCover = cu; }
+      $('mdCoverPreview').src = pendingCover;
+    }
+    setStatus('');
+    toast('Métadonnées trouvées : ' + (v.title || '') + (v.authors && v.authors.length ? ' — ' + v.authors.join(', ') : '') + '. Vérifiez puis cliquez sur Enregistrer.');
+  }catch(e){ console.warn('lookupOnlineMeta', e); setStatus(''); toast('Recherche en ligne : ' + ((e && e.message) ? e.message : 'échec')); }
+}
+function findDuplicates(){
+  const seen = new Map(); const dups = new Set();
+  for(const b of state.books){
+    const norm = String(b.title || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+    const sz = Number(b.size) || 0; const k = norm + '|' + (sz > 0 ? Math.round(sz / 1000) : '');
+    if(seen.has(k)){ dups.add(b.id); dups.add(seen.get(k)); } else seen.set(k, b.id);
+  }
+  if(!dups.size){ toast('Aucun doublon détecté.'); return; }
+  state.selected = dups; render();
+  toast(dups.size + ' livre(s) semblent en double : ils sont sélectionnés. Vérifiez puis utilisez « Supprimer des livres ».');
+}
 let convIds = [];
 function openConvert(){
   convIds = state.selected.size ? [...state.selected] : (state.activeId ? [state.activeId] : []);
@@ -1065,6 +1127,8 @@ function openConvert(){
 }
 async function runConvert(){
   const target = $('convTarget').value;
+  const optToc = $('convOptToc') ? $('convOptToc').checked : true;
+  const optClean = $('convOptClean') ? $('convOptClean').checked : true;
   const ids = convIds.slice();
   closeModal('dlgConvert');
   let done = 0;
@@ -1073,12 +1137,13 @@ async function runConvert(){
     if((b.format||'').toUpperCase() === target){ toast('« ' + (b.title||'') + ' » est déjà au format ' + target + '.'); continue; }
     setStatus('Conversion en cours : ' + (b.title||'') + ' → ' + target + '…');
     try{
-      const blocks = await extractBlocks(b);
+      let blocks = await extractBlocks(b);
       if(!blocks.length) throw new Error('aucun texte exploitable');
+      if(optClean) blocks = cleanRepeatedBlocks(blocks);
       let blob;
       if(target === 'TXT'){ blob = new Blob([blocksToTxt(blocks)], {type:'text/plain;charset=utf-8'}); }
       else if(target === 'HTML'){ blob = new Blob([blocksToHtml(b.title, b.authors, blocks)], {type:'text/html;charset=utf-8'}); }
-      else if(target === 'EPUB'){ blob = await blocksToEpub(b.title, b.authors, blocks, 'fr'); }
+      else if(target === 'EPUB'){ blob = await blocksToEpub(b.title, b.authors, blocks, 'fr', {toc: optToc}); }
       else if(target === 'PDF'){ blob = await blocksToPdf(b.title, b.authors, blocks); }
       else throw new Error('format cible inconnu');
       const ext = target.toLowerCase();
@@ -1090,6 +1155,7 @@ async function runConvert(){
       if(!nb.cover) nb.cover = generateCover(nb.title, nb.authors);
       await DB.put(nb); state.books.push(nb);
       state.activeId = nb.id; state.selected = new Set([nb.id]);
+      if(syncDir){ try{ await syncBookFile(nb); await syncWriteLibrary(); }catch(e2){ console.warn('autosync convert', e2); } }
       done++; render();
     }catch(e){ console.warn('convert', e); toast('Conversion impossible pour « ' + (b.title||'') + ' » : ' + (e && e.message ? e.message : 'erreur')); }
   }
@@ -1529,6 +1595,7 @@ function bindEvents(){
     m.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => m.classList.remove('open')));
   });
   $('mdSave').addEventListener('click', saveMeta);
+  $('mdFetch').addEventListener('click', lookupOnlineMeta);
   $('mdCoverFile').addEventListener('change', e => {
     const f = e.target.files && e.target.files[0]; if(!f) return;
     const r = new FileReader(); r.onload = () => { pendingCover = r.result; $('mdCoverPreview').src = pendingCover; }; r.readAsDataURL(f); e.target.value = '';
@@ -1571,7 +1638,7 @@ async function init(){
       state.books = (Array.isArray(arr) ? arr : []).map(b => Object.assign({}, b, { fileUrl: '/api/file/' + b.id, fileBlob: null }));
     }catch(e){ console.warn('server books', e); state.books = []; toast('Serveur de bibliothèque injoignable.'); }
     document.body.classList.add('readonly');
-    ['add','edit','convert','send','delete','saveas','news','device'].forEach(id => { const bt = document.querySelector('#toolbar .tb[data-tool="' + id + '"]'); if(bt) bt.style.display = 'none'; });
+    ['add','edit','convert','send','delete','saveas','news','device','dup'].forEach(id => { const bt = document.querySelector('#toolbar .tb[data-tool="' + id + '"]'); if(bt) bt.style.display = 'none'; });
     document.querySelectorAll('.brandbar .right').forEach(el => { el.textContent = 'ENPPC · Bibliothèque en ligne — lecture seule'; });
   } else {
     try{ state.books = await DB.getAll(); }catch(e){ console.warn('DB', e); state.books = []; toast('Stockage local indisponible dans ce navigateur.'); }
