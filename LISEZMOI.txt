@@ -1,49 +1,39 @@
 ENPPC BIBLIOTHEQUE - version PowerShell (aucune installation, pas de Python)
 ==============================================================
 
-1) PREMIER DEMARRAGE
-   - Decompressez ce dossier entier quelque part sur le PC (ex. Bureau\ENPPC_Bibliotheque_LAN).
+1) DEMARRAGE SUR CE PC
+   - Decompressez ce dossier sur le PC (ex. Bureau\ENPPC_Bibliotheque_LAN).
    - Double-cliquez sur : Demarrer_ENPPC_bibliotheque.bat
-   - Si Windows demande l autorisation du pare-feu pour Windows PowerShell :
-     cochez "Reseaux prives" et cliquez sur Autoriser.
-   - Une fenetre s ouvre avec deux adresses :
-       * sur ce PC        : http://localhost:8080/     (gestion)
-       * pour les lecteurs: http://192.168.x.x:8080/   (lecture seule)
-     Laissez cette fenetre ouverte. Fermez-la pour arreter le serveur.
+   - Si Windows demande l autorisation du pare-feu : cochez "Reseaux prives" et Autoriser.
+   - La page s ouvre sur : http://localhost:8080/   (votre espace de gestion)
+   - La fenetre affiche aussi l adresse IP des lecteurs : http://192.168.x.x:8080/
+   - Laissez la fenetre ouverte. Fermez-la pour arreter le serveur.
 
-2) AJOUTER DES LIVRES (sur ce PC, dans le navigateur)
-   - Ouvrez http://localhost:8080/ (ou le site en ligne : il reste possible).
-   - Cliquez sur "Ajouter des livres" ou glissez vos EPUB / PDF / TXT / DOCX / HTML.
-   - Les livres sont enregistres dans le stockage du navigateur de CE PC.
-     C est normal : c est votre espace de gestion personnel.
-   - Pour ne rien perdre (nettoyage du navigateur, autre PC) :
-     le bouton "Publier pour le reseau" cree aussi une copie de vos livres.
+2) AJOUTER DES LIVRES
+   - Sur la page de gestion : "Ajouter des livres" ou glisser-deposer un EPUB, PDF, TXT, DOCX, HTML.
+   - Le livre apparait immediatement dans la liste (et le compteur en bas a gauche).
+   - Le bouton "Bibliotheque" revient a la liste complete et affiche le nombre de livres.
 
-3) RENDRE LA BIBLIOTHEQUE VISIBLE AUX LECTEURS (reseau local)
-   - Dans l application, cliquez sur : "Publier pour le reseau" (bouton bleu).
-     Un fichier ENPPC_publication.zip est telecharge.
-   - Double-cliquez sur : Publier_le_reseau.bat
-     Le script prend le dernier ENPPC_publication.zip de Telechargements et
-     met la bibliotheque a jour dans le dossier "bibliotheque".
-   - Les lecteurs n ont plus qu a recharger leur page (F5).
-   - Refaites ces deux clics a chaque fois que vous ajoutez ou modifiez un livre.
+3) PUBLICATION AUTOMATIQUE POUR LES LECTEURS (a faire UNE SEULE FOIS)
+   - Cliquez sur "Publier pour le reseau".
+   - Une fenetre Windows s ouvre : choisissez le dossier "bibliotheque"
+     qui se trouve DANS le dossier ENPPC_Bibliotheque_LAN, puis "Selectionner le dossier".
+     (Si Chrome demande l autorisation d ecrire : cliquez sur Autoriser / Enregistrer les modifications.)
+   - C est fait : la bibliotheque est ecrite sur le disque et tout ajout, modification
+     ou suppression ulterieur est publie AUTOMATIQUEMENT pour les lecteurs.
+   - Le bandeau en haut a droite indique "publication automatique active".
+   - Si Chrome redemande le dossier apres un redemarrage : un clic sur "Publier pour le reseau" suffit.
 
-4) LECTURE SEULE POUR LES LECTEURS
-   - Depuis les autres appareils (WiFi/Ethernet) : barre d outils reduite,
-     pas d ajout, pas de modification, pas de bouton d enregistrement du fichier.
-   - Les PDF sont affiches page par page dans l application (sans barre de
-     telechargement du navigateur), les EPUB dans la visionneuse integree.
+4) LIRE DEPUIS LE TELEPHONE OU UN AUTRE ORDINATEUR
+   - Ces appareils doivent etre sur le meme WiFi / reseau que ce PC.
+   - Ouvrir l adresse affichee : http://192.168.x.x:8080/   (recharger avec F5 apres un ajout)
+   - Mode lecture seule : pas d ajout, pas de modification, pas de telechargement.
+   - Les PDF s affichent page par page dans l application ; les EPUB dans la visionneuse.
 
-5) DOSSIER "bibliotheque"
-   - bibliotheque\library.json : description des livres publies
-   - bibliotheque\files\       : les livres
-   - bibliotheque\covers\      : les couvertures
-   - bibliotheque\journal_erreurs.txt : journal technique eventuel
-   Ne modifiez pas ces fichiers a la main.
+5) "Impossible d ajouter : ..." : le message indique maintenant la cause exacte.
+   "Publication impossible : ..." : verifiez que le dossier choisi est bien le dossier
+   "bibliotheque" du dossier ENPPC et que Chrome a l autorisation d ecriture.
 
-6) EN CAS DE PROBLEME
-   - Page vide cote lecteurs : avez-vous cliquez sur "Publier pour le reseau"
-     puis lancez Publier_le_reseau.bat ?
-   - Le message "Impossible d ajouter : ..." indique maintenant la cause exacte.
-   - Essayez Ctrl+F5 pour recharger la page sans cache.
-   - Si le port 8080 est occupe, fermez l autre programme ou redemarrez le PC.
+6) DOSSIER "bibliotheque"
+   - library.json : liste des livres ; files\ : les livres ; covers\ : les couvertures.
+   - Ne modifiez pas ces fichiers a la main.
