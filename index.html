@@ -1219,6 +1219,115 @@ document.addEventListener('keydown', e => {
 if($('vprev')) $('vprev').addEventListener('click', () => { if(pdfDoc) renderPdfPage(pdfPageNum - 1); });
 if($('vnext')) $('vnext').addEventListener('click', () => { if(pdfDoc) renderPdfPage(pdfPageNum + 1); });
 
+let migrateBusy = false;
+async function migrateLocalToServer(){
+  if(migrateBusy) return;
+  if(!server || server.mode !== 'admin'){ toast('Disponible seulement sur la machine du serveur (localhost).'); return; }
+  let local = [];
+  try{ local = await DB.getAll(); }catch(e){ local = []; }
+  if(!local.length){ toast('Aucun livre local à importer.'); return; }
+  migrateBusy = true;
+  let doneN = 0, ko = 0;
+  for(let i=0;i<local.length;i++){
+    const lb = local[i];
+    setStatus('Import vers le serveur ' + (i+1) + '/' + local.length + ' : ' + (lb.title || lb.fileName || '') + '…');
+    try{
+      if(!lb.fileBlob) throw new Error('fichier absent');
+      const exists = state.books.some(sb => (sb.fileName === lb.fileName) && (Number(sb.size) === Number(lb.size)));
+      if(!exists){ const nb = await serverAddBook(lb); state.books.push(nb); }
+      try{ await DB.del(lb.id); }catch(e){}
+      doneN++;
+    }catch(e){ console.warn('migrate', e); ko++; }
+    render();
+  }
+  migrateBusy = false;
+  const bt = document.querySelector('#toolbar .tb[data-tool="migrate"]'); if(bt) bt.remove();
+  render();
+  if(ko) toast(doneN + ' livre(s) importé(s) sur le serveur, ' + ko + ' en échec. Réessayez pour les livres restants.');
+  else toast(doneN + ' livre(s) importé(s) sur le serveur. Ils sont maintenant visibles sur les autres appareils via l’adresse IP.');
+}
+function installMigrateButton(count){
+  let bt = document.querySelector('#toolbar .tb[data-tool="migrate"]');
+  if(!bt){
+    bt = document.createElement('button');
+    bt.type = 'button'; bt.className = 'tb'; bt.dataset.tool = 'migrate';
+    bt.title = 'Importer vers le serveur les livres enregistrés dans ce navigateur';
+    bt.innerHTML = '<span class="ic" style="background:linear-gradient(145deg,#ffd54f,#ef6c00)">📥</span><span class="lb">Importer vers le serveur</span>';
+    const tbEl = $('toolbar');
+    tbEl.insertBefore(bt, tbEl.firstChild);
+  }
+  const lb = bt.querySelector('.lb'); if(lb) lb.textContent = 'Importer vers le serveur (' + count + ')';
+  bt.onclick = migrateLocalToServer;
+}
+
+function addToolbarButton(toolId, label, icon, grad, onClick){
+  let bt = document.querySelector('#toolbar .tb[data-tool="' + toolId + '"]');
+  if(!bt){ bt = document.createElement('button'); bt.type = 'button'; bt.className = 'tb'; bt.dataset.tool = toolId; const tbEl = $('toolbar'); tbEl.insertBefore(bt, tbEl.firstChild); }
+  bt.title = label;
+  bt.innerHTML = '<span class="ic" style="background:linear-gradient(145deg,' + grad + ')">' + icon + '</span><span class="lb">' + label + '</span>';
+  bt.onclick = onClick;
+  return bt;
+}
+async function exportLocalBackup(){
+  let local = [];
+  try{ local = await DB.getAll(); }catch(e){ local = []; }
+  local = (local || []).filter(b => b && b.fileBlob);
+  if(!local.length){ toast('Aucun livre local à exporter.'); return; }
+  setStatus('Préparation du fichier de transfert (' + local.length + ' livres)…');
+  try{
+    const zip = new JSZip();
+    const meta = [];
+    for(const b of local){
+      const ext = (b.format || 'bin').toLowerCase();
+      const fn = b.id + '.' + ext;
+      zip.file('files/' + fn, b.fileBlob);
+      const m = Object.assign({}, b); delete m.fileBlob; m._file = fn; meta.push(m);
+    }
+    zip.file('transfert.json', JSON.stringify(meta));
+    const blob = await zip.generateAsync({type:'blob', compression:'DEFLATE'});
+    const url = URL.createObjectURL(blob); const a = document.createElement('a');
+    a.href = url; a.download = 'ENPPC_transfert_bibliotheque.zip';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    render();
+    toast('Fichier de transfert créé (' + meta.length + ' livres). Ouvrez maintenant http://localhost:8080/ sur ce PC (mode gestion) et cliquez sur « Importer un transfert ».');
+  }catch(e){ console.warn('export', e); render(); toast('Export impossible : ' + (e && e.message ? e.message : 'erreur')); }
+}
+async function importBackupFile(file){
+  if(!server || server.mode !== 'admin'){ toast('Import disponible seulement en mode gestion (localhost).'); return; }
+  try{
+    setStatus('Lecture du fichier de transfert…');
+    const zip = await JSZip.loadAsync(file);
+    const tf = zip.file('transfert.json'); if(!tf) throw new Error('fichier invalide');
+    const meta = JSON.parse(await tf.async('string'));
+    let okN = 0, ko = 0;
+    for(let i=0;i<meta.length;i++){
+      const m = meta[i];
+      setStatus('Import ' + (i+1) + '/' + meta.length + ' : ' + (m.title || '') + '…');
+      try{
+        const zf = zip.file('files/' + m._file); if(!zf) throw new Error('fichier absent');
+        const blob = await zf.async('blob');
+        const b = Object.assign({}, m, { fileBlob: blob, fileUrl: '', cover: (m.cover && m.cover.indexOf('data:') === 0) ? m.cover : '' });
+        delete b._file;
+        if(!b.fileName) b.fileName = (b.title || 'livre') + '.' + ((b.format || 'bin').toLowerCase());
+        const nb = await serverAddBook(b); state.books.push(nb); okN++;
+      }catch(e){ console.warn('import item', e); ko++; }
+      render();
+    }
+    render();
+    toast(okN + ' livre(s) importé(s) sur le serveur' + (ko ? ', ' + ko + ' en échec.' : '. Visibles maintenant sur tous les appareils du réseau.'));
+  }catch(e){ console.warn('import', e); render(); toast('Fichier de transfert illisible.'); }
+}
+function pickBackupFile(){
+  let inp = document.getElementById('backupInput');
+  if(!inp){
+    inp = document.createElement('input'); inp.type = 'file'; inp.id = 'backupInput'; inp.accept = '.zip'; inp.style.display = 'none';
+    document.body.appendChild(inp);
+    inp.addEventListener('change', e => { const f = e.target.files && e.target.files[0]; e.target.value = ''; if(f) importBackupFile(f); });
+  }
+  inp.click();
+}
+
 /* ---------- Initialisation ---------- */
 function bindEvents(){
   $('toolbar').addEventListener('click', e => { const b = e.target.closest('.tb'); if(b) runTool(b.dataset.tool); });
@@ -1337,12 +1446,22 @@ async function init(){
       document.querySelectorAll('.brandbar .right').forEach(el => { el.textContent = 'ENPPC · Bibliothèque en ligne — lecture seule'; });
     } else {
       document.querySelectorAll('.brandbar .right').forEach(el => { el.textContent = 'ENPPC · Bibliothèque partagée — mode gestion'; });
+      addToolbarButton('importbackup', 'Importer un transfert', '📦', '#90caf9,#1565c0', pickBackupFile);
+      try{
+        const local = await DB.getAll();
+        if(local && local.length){
+          installMigrateButton(local.length);
+          setTimeout(() => { toast(local.length + ' livre(s) enregistré(s) dans ce navigateur ne sont pas encore sur le serveur. Cliquez sur « Importer vers le serveur » pour les partager avec les lecteurs.'); }, 900);
+        }
+      }catch(e){ console.warn('local check', e); }
     }
   } else {
+    document.querySelectorAll('.brandbar .right').forEach(el => { el.textContent = 'ENPPC · Bibliothèque locale — ce navigateur uniquement (serveur non détecté)'; });
     try{ state.books = await DB.getAll(); }catch(e){ console.warn('DB', e); state.books = []; toast('Stockage local indisponible dans ce navigateur.'); }
   }
   state.books.sort((a,b)=>String(a.title||'').localeCompare(String(b.title||''),'fr'));
   if(state.books.length && !state.activeId) state.activeId = state.books[0].id;
+  if(!server && state.books.length){ addToolbarButton('exportbackup', 'Exporter pour le serveur', '📦', '#ffd54f,#ef6c00', exportLocalBackup); }
   state.ready = true;
   render();
 }
