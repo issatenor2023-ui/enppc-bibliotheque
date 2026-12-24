@@ -600,6 +600,10 @@ async function importFiles(files){
       await DB.put(b);
       state.books.push(b);
       state.activeId = b.id; state.selected = new Set([b.id]);
+      if(syncDir){
+        try{ await syncBookFile(b); await syncWriteLibrary(); }
+        catch(e2){ console.warn('autosync', e2); toast('Livre enregistré, mais publication automatique en échec : ' + ((e2 && e2.message) ? e2.message : 'erreur')); }
+      }
       added++;
       render();
     }catch(e){ console.warn('import', e); toast('Impossible d’ajouter : ' + arr[i].name + ' — ' + ((e && e.message) ? e.message : 'erreur inconnue')); }
@@ -653,6 +657,10 @@ async function saveMeta(){
       }
     } else {
       await DB.put(b);
+      if(syncDir){
+        try{ await syncBookFile(b); await syncWriteLibrary(); }
+        catch(e2){ console.warn('autosync meta', e2); toast('Métadonnées enregistrées, mais publication automatique en échec.'); }
+      }
     }
   }catch(e){ console.warn('saveMeta', e); toast('Erreur d’enregistrement.'); return; }
   closeModal('dlgMeta');
@@ -751,7 +759,7 @@ async function deleteSelection(){
   if(!ids.length && state.activeId) ids = [state.activeId];
   if(!ids.length){ toast('Sélectionnez d’abord un ou plusieurs livres.'); return; }
   if(!confirm('Supprimer définitivement ' + ids.length + ' livre(s) de la bibliothèque ?')) return;
-  for(const id of ids){ try{ if(server && server.mode === 'admin'){ const r = await fetch('/api/books/' + id, {method:'DELETE'}); if(!r.ok) throw new Error('HTTP ' + r.status); } else { await DB.del(id); } }catch(e){ console.warn('del', e); toast('Suppression impossible pour un livre.'); } }
+  for(const id of ids){ try{ if(server && server.mode === 'admin'){ const r = await fetch('/api/books/' + id, {method:'DELETE'}); if(!r.ok) throw new Error('HTTP ' + r.status); } else { await DB.del(id); if(syncDir){ try{ await syncRemove(id); }catch(e2){ console.warn('syncRemove', e2); } } } }catch(e){ console.warn('del', e); toast('Suppression impossible pour un livre.'); } }
   state.books = state.books.filter(b => !ids.includes(b.id));
   if(ids.includes(state.activeId)) state.activeId = null;
   state.selected = new Set();
@@ -785,7 +793,7 @@ async function runTool(id){
     case 'convert': openConvert(); break;
     case 'view': if(!active){ toast('Sélectionnez un livre à visualiser.'); return; } viewBook(active); break;
     case 'send': if(!active){ toast('Sélectionnez un livre à envoyer.'); return; } downloadBook(active); break;
-    case 'library': state.cat = null; state.val = null; state.vl = null; state.search = ''; $('search').value = ''; render(); break;
+    case 'library': state.cat = null; state.val = null; state.vl = null; state.search = ''; $('search').value = ''; render(); toast(state.books.length + (state.books.length > 1 ? ' livres dans la bibliothèque.' : ' livre dans la bibliothèque.')); break;
     case 'device': toast('Aucun périphérique de lecture connecté. Utilisez « Envoyer vers le périphérique » pour enregistrer le livre sur votre appareil.'); break;
     case 'news': openNews(); break;
     case 'saveas': exportCSV(); break;
@@ -1336,6 +1344,88 @@ function _dataUrlToBlob(du){
     }catch(e){ reject(e); }
   });
 }
+/* ---------- Publication automatique vers le dossier du serveur ---------- */
+let syncDir = null, syncPending = null;
+const syncCovers = {};
+function _syncDb(){ return new Promise((res, rej) => { let r; try{ r = indexedDB.open('enppc-sync', 1); }catch(e){ rej(e); return; } r.onupgradeneeded = () => { const d = r.result; if(!d.objectStoreNames.contains('kv')) d.createObjectStore('kv'); }; r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
+async function _kvGet(k){ const d = await _syncDb(); return new Promise((res, rej) => { const t = d.transaction('kv', 'readonly').objectStore('kv').get(k); t.onsuccess = () => res(t.result || null); t.onerror = () => rej(t.error); }); }
+async function _kvSet(k, v){ const d = await _syncDb(); return new Promise((res, rej) => { const t = d.transaction('kv', 'readwrite').objectStore('kv').put(v, k); t.onsuccess = () => res(); t.onerror = () => rej(t.error); }); }
+function _bookExt(b){ return String(b.format || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '') || 'bin'; }
+function _bookStored(b){ return b.id + '.' + _bookExt(b); }
+async function _writeHandle(dir, name, data){ const fh = await dir.getFileHandle(name, {create:true}); const w = await fh.createWritable(); await w.write(data); await w.close(); }
+async function syncBookFile(b){
+  if(!syncDir || !b) throw new Error('dossier non relié');
+  const fd = await syncDir.getDirectoryHandle('files', {create:true});
+  if(b.fileBlob){ await _writeHandle(fd, _bookStored(b), b.fileBlob); }
+  let cf = '';
+  if(b.cover && String(b.cover).indexOf('data:') === 0){
+    try{
+      const cb = await _dataUrlToBlob(b.cover);
+      const map = { 'image/jpeg':'jpg', 'image/png':'png', 'image/svg+xml':'svg', 'image/webp':'webp', 'image/gif':'gif' };
+      cf = b.id + '.' + (map[cb.type] || 'png');
+      const cd = await syncDir.getDirectoryHandle('covers', {create:true});
+      await _writeHandle(cd, cf, cb);
+    }catch(e){ cf = ''; }
+  }
+  if(cf) syncCovers[b.id] = cf;
+}
+async function syncWriteLibrary(){
+  if(!syncDir) throw new Error('dossier non relié');
+  const list = [];
+  for(const b of state.books){
+    list.push({ id: b.id, title: b.title || b.fileName || 'Sans titre', authors: b.authors || [], format: b.format || _bookExt(b).toUpperCase(), fileName: b.fileName || _bookStored(b), fileStored: _bookStored(b), size: b.size || (b.fileBlob ? b.fileBlob.size : 0) || 0, addedDate: b.addedDate || '', pubdate: b.pubdate || '', rating: b.rating || 0, tags: b.tags || [], series: b.series || '', publisher: b.publisher || '', languages: b.languages || [], identifiers: b.identifiers || {}, comments: String(b.comments || '').slice(0, 4000), coverFile: syncCovers[b.id] || '', coverVersion: Date.now() });
+  }
+  await _writeHandle(syncDir, 'library.json', JSON.stringify(list));
+}
+async function syncAll(){
+  for(const b of state.books){ await syncBookFile(b); }
+  await syncWriteLibrary();
+}
+async function syncRemove(id){
+  if(!syncDir) return;
+  try{ const fd = await syncDir.getDirectoryHandle('files', {create:true}); for(const ext of ['pdf','epub','txt','html','htm','docx','bin']){ try{ await fd.removeEntry(id + '.' + ext); }catch(e){} } }catch(e){}
+  try{ const cd = await syncDir.getDirectoryHandle('covers', {create:true}); for(const ext of ['jpg','png','svg','webp','gif']){ try{ await cd.removeEntry(id + '.' + ext); }catch(e){} } }catch(e){}
+  delete syncCovers[id];
+  await syncWriteLibrary();
+}
+function updateSyncBrand(){
+  if(server && server.mode === 'local'){
+    document.querySelectorAll('.brandbar .right').forEach(el => { el.textContent = syncDir ? 'ENPPC · Gestion sur ce PC — publication automatique active' : 'ENPPC · Gestion sur ce PC — cliquez sur « Publier pour le réseau »'; });
+  }
+}
+async function restoreSync(){
+  try{
+    const h = await _kvGet('dir'); if(!h) return;
+    let p = 'prompt';
+    try{ p = await h.queryPermission({mode:'readwrite'}); }catch(e){ p = 'prompt'; }
+    if(p === 'granted'){ syncDir = h; } else { syncPending = h; }
+  }catch(e){ console.warn('restoreSync', e); }
+  updateSyncBrand();
+}
+async function connectOrSync(){
+  if(server && server.mode === 'reader') return;
+  try{
+    if(!syncDir && syncPending){
+      let p = 'prompt';
+      try{ p = await syncPending.requestPermission({mode:'readwrite'}); }catch(e){ p = 'prompt'; }
+      if(p === 'granted'){ syncDir = syncPending; syncPending = null; try{ await _kvSet('dir', syncDir); }catch(e){} }
+    }
+    if(!syncDir){
+      if(!window.showDirectoryPicker){ toast('Publication automatique indisponible ici : ouvrez cette page dans Chrome ou Edge sur ce PC.'); return; }
+      setStatus('Choisissez le dossier « bibliotheque » situé dans le dossier ENPPC…');
+      syncDir = await window.showDirectoryPicker({ id: 'enppc-bibliotheque', mode: 'readwrite' });
+      try{ await _kvSet('dir', syncDir); }catch(e){}
+    }
+    setStatus('Publication vers les lecteurs du réseau…');
+    await syncAll();
+    updateSyncBrand();
+    toast('Bibliothèque publiée : ' + state.books.length + ' livre(s) visibles par les lecteurs du réseau. Les prochains ajouts seront publiés automatiquement.');
+  }catch(e){
+    if(e && e.name === 'AbortError') return;
+    console.warn('connectOrSync', e);
+    toast('Publication impossible : ' + (e && e.message ? e.message : 'erreur'));
+  }
+}
 async function publishForNetwork(){
   let local = [];
   try{ local = await DB.getAll(); }catch(e){ local = []; }
@@ -1487,7 +1577,8 @@ async function init(){
     try{ state.books = await DB.getAll(); }catch(e){ console.warn('DB', e); state.books = []; toast('Stockage local indisponible dans ce navigateur.'); }
     if(server && server.mode === 'local') document.querySelectorAll('.brandbar .right').forEach(el => { el.textContent = 'ENPPC · Gestion sur ce PC — publiez pour le réseau'; });
     else document.querySelectorAll('.brandbar .right').forEach(el => { el.textContent = 'ENPPC · Bibliothèque locale — ce navigateur uniquement'; });
-    addToolbarButton('publish', 'Publier pour le réseau', '📡', '#80deea,#00838f', publishForNetwork);
+    addToolbarButton('publish', 'Publier pour le réseau', '📡', '#80deea,#00838f', connectOrSync);
+    await restoreSync();
   }
   state.books.sort((a,b)=>String(a.title||'').localeCompare(String(b.title||''),'fr'));
   if(state.books.length && !state.activeId) state.activeId = state.books[0].id;
